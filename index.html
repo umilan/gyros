@@ -10,7 +10,7 @@
 <!-- Static fallback for the instant before the module script runs and sets
      this from APP_VERSION below -- keep this in sync with that constant by
      hand; there's no build step to do it automatically. -->
-<title>GYROS v2.67</title>
+<title>GYROS v3.29</title>
 <style>
   :root{
     --bg:#000000;
@@ -647,7 +647,7 @@ import { USDZLoader } from 'three/addons/loaders/USDZLoader.js';
    since this is a single hand-edited file, not a package with a release
    pipeline. Update this one constant; both display spots read from it.
    ========================================================================= */
-const APP_VERSION = '3.28';
+const APP_VERSION = '3.29';
 document.title = `GYROS v${APP_VERSION}`;
 
 /* =========================================================================
@@ -6657,7 +6657,8 @@ function keyMapApply(e){
    (keyMapApply() runs first). Steps are the setting's own step times
    `mult`, so a press visibly moves things; holding a key repeats.
      -  +   PLAY SPEED down / up (0.25 a tap); held, skip back / ahead
-            2 s at a time instead (speedKeyDown()); with a demo shape or
+            2 s at a time instead, doubling every 3 s held
+            (speedKeyDown()); with a demo shape or
             3D model showing, ROTATION SPEED instead (stepRotSpeed())
      8  2   POS Y up / down
      6  4   CONTENT ZOOM up / down, by 1
@@ -6741,9 +6742,10 @@ function defaultKeyApply(e){
 /* ---- PLAY SPEED keys (keyboard / BT keyboard; default - + or mapped):
    a tap steps the speed by its step when the key comes up; holding it
    SPEED_HOLD_MS skips the video SPEED_SKIP_S back or ahead every
-   SPEED_SKIP_EVERY ms until it's let go, the speed left alone. The
+   SPEED_SKIP_EVERY ms until it's let go, the speed left alone. The skip
+   doubles every SPEED_SKIP_DOUBLE_MS of skipping (2, 4, 8, 16 s ...). The
    gamepad keeps its own buttons. ---- */
-const SPEED_HOLD_MS = 400, SPEED_SKIP_S = 2, SPEED_SKIP_EVERY = 250;
+const SPEED_HOLD_MS = 400, SPEED_SKIP_S = 2, SPEED_SKIP_EVERY = 250, SPEED_SKIP_DOUBLE_MS = 3000;
 let speedHold = null;   // { code, dir, timer, active } while a speed key is down
 // True if the key was taken (a video is on: a photo/demo has no speed).
 function speedKeyDown(e, code, dir){
@@ -6752,8 +6754,9 @@ function speedKeyDown(e, code, dir){
   const hold = { code, dir, active: false };
   hold.timer = setTimeout(function skip(){
     if (speedHold !== hold) return;
-    hold.active = true;
-    skipVideo(dir * SPEED_SKIP_S);
+    const now = performance.now();
+    if (!hold.active){ hold.active = true; hold.t0 = now; }
+    skipVideo(dir * SPEED_SKIP_S * Math.pow(2, Math.floor((now - hold.t0) / SPEED_SKIP_DOUBLE_MS)));
     hold.timer = setTimeout(skip, SPEED_SKIP_EVERY);
   }, SPEED_HOLD_MS);
   speedHold = hold;
