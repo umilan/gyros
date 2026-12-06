@@ -647,7 +647,7 @@ import { USDZLoader } from 'three/addons/loaders/USDZLoader.js';
    since this is a single hand-edited file, not a package with a release
    pipeline. Update this one constant; both display spots read from it.
    ========================================================================= */
-const APP_VERSION = '3.29';
+const APP_VERSION = '3.30';
 document.title = `GYROS v${APP_VERSION}`;
 
 /* =========================================================================
@@ -1142,6 +1142,9 @@ const MENU = [
     { type:'step', key:'cutoutRefine', label:'REFINE EDGE', min:-1, max:1, step:0.1, dec:1, when:'video', whenTrue:'cutoutOn', x:1 }
   ]},
   { title:'ACTIONS', items:[
+    // A line with the time and what's on screen, kept and handed over as a
+    // text file -- saveSnapshot().
+    { type:'action', act:'snapshot',  label:'SAVE SNAPSHOT',     textbtn:true },
     { type:'action', act:'reset',     label:'RESET TO DEFAULTS', textbtn:true },
     { type:'action', act:'recenter',  label:'RECENTER',          textbtn:true },
     { type:'action', act:'closeMenu', label:'CLOSE',             textbtn:true }
@@ -1184,6 +1187,7 @@ const REDUCED_MENU = [
     { type:'step',  key:'chromaSpill', label:'SPILL', min:0, max:100, step:1, when:'video', whenTrue:'rmChromaRows', sub:2 }
   ]},
   { title:'ACTIONS', items:[
+    menuItem('snapshot'),
     { type:'action', act:'closeMenu', label:'CLOSE', textbtn:true }
   ]}
 ];
@@ -3947,6 +3951,7 @@ function applyAll(){
 
 /* ---- model loading ---- */
 /* One loader for both sources: a picked file (blob URL) and a remote URL. */
+let modelName = '';   // the last 3D model loaded, for SAVE SNAPSHOT
 async function loadModel(url, ext, label){
   try{
     let object;
@@ -3992,6 +3997,7 @@ async function loadModel(url, ext, label){
     state.content = 'model';
     applyAll();
     refreshMenu();
+    modelName = label || '';
     toast((label || 'MODEL LOADED').toUpperCase().slice(0, 28));
   }catch(e){
     console.error('[GYROS] model load failed:', e);
@@ -5098,6 +5104,66 @@ async function startCamera(front, prevMode){
 }
 
 // A photo / video / camera starting shows its name and resolution.
+/* ---- SAVE SNAPSHOT (ACTIONS): notes the time and what's on screen -- the
+   photo / video (and where in it), the gallery item, demo, model, camera
+   or navigation goal -- as one line. The lines pile up (kept on the phone,
+   up to SNAP_MAX) and all of them go out as a text file: through the share
+   sheet where there is one (iOS: Messages, Mail, Notes, Files...), else
+   opened in a new tab, else downloaded. ---- */
+const SNAP_STORE = 'gyrosSnapshots', SNAP_MAX = 500;
+function snapClock(sec){
+  const s = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(ss).padStart(2, '0');
+}
+function snapshotWhat(){
+  if (state.content === 'nav' && nav) return `NAVIGATION to ${nav.dest.name} (${nav.mode === 'bike' ? 'cycling' : 'walking'})`;
+  if (state.content === 'demo') return 'DEMO ' + SHAPES[state.shape];
+  if (state.content === 'model') return '3D MODEL ' + (modelName || '');
+  if (state.content === 'video'){
+    if (cameraStream) return (cameraFront ? 'FRONT' : 'BACK') + ' CAMERA';
+    const item = galleryItems[galleryIdx];
+    let name = item ? item.name : String((ENUM_SPEC.shape.options || [])[state.shape] || 'VIDEO');
+    if (!usingImage && video.duration > 0) name += ` @ ${snapClock(video.currentTime)} / ${snapClock(video.duration)}`;
+    if (galleryItems.length > 1) name += ` (${galleryIdx + 1} of ${galleryItems.length})`;
+    return name;
+  }
+  return state.content.toUpperCase();
+}
+function saveSnapshot(){
+  const now = new Date(), pad = n => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const line = `${stamp}  ${snapshotWhat()}  [${VIEWS[state.view]}]`;
+  let lines = [];
+  try{ lines = JSON.parse(localStorage.getItem(SNAP_STORE) || '[]'); }catch(e){}
+  lines.push(line);
+  if (lines.length > SNAP_MAX) lines = lines.slice(-SNAP_MAX);
+  try{ localStorage.setItem(SNAP_STORE, JSON.stringify(lines)); }catch(e){}
+  const text = `GYROS v${APP_VERSION} snapshots\n\n` + lines.join('\n') + '\n';
+  const name = `gyros-snapshots-${stamp.slice(0, 10)}.txt`;
+  const file = new File([text], name, { type: 'text/plain' });
+  // Straight from the tap, before anything waits: the share sheet needs it.
+  if (navigator.canShare && navigator.share && navigator.canShare({ files: [file] })){
+    navigator.share({ files: [file], title: 'GYROS snapshots' })
+      .then(()=> toast(`SNAPSHOT ${lines.length} SAVED · SHARED`, 2500))
+      .catch(e=>{ if (!e || e.name !== 'AbortError') snapshotOpen(file); else toast(`SNAPSHOT ${lines.length} SAVED`, 2000); });
+    return;
+  }
+  snapshotOpen(file);
+  toast(`SNAPSHOT ${lines.length} SAVED`, 2000);
+}
+// No share sheet: the file in a new tab, or, if that's blocked, downloaded.
+function snapshotOpen(file){
+  const url = URL.createObjectURL(file);
+  const w = window.open(url, '_blank');
+  if (!w){
+    const a = document.createElement('a');
+    a.href = url; a.download = file.name;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  setTimeout(()=> URL.revokeObjectURL(url), 60000);
+}
+
 function toastMediaRes(w, h){
   if (!w || !h) return;
   const opts = ENUM_SPEC.shape.options;
@@ -9353,6 +9419,7 @@ function handleAct(act, el){
     case 'reset':
       resetToDefaults();
       break;
+    case 'snapshot': saveSnapshot(); break;
     case 'chromaClear':  clearChromaKeys(); break;
     case 'chromaDel1':   removeChromaColour(0); break;
     case 'chromaDel2':   removeChromaColour(1); break;
