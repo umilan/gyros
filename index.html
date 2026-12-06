@@ -647,7 +647,7 @@ import { USDZLoader } from 'three/addons/loaders/USDZLoader.js';
    since this is a single hand-edited file, not a package with a release
    pipeline. Update this one constant; both display spots read from it.
    ========================================================================= */
-const APP_VERSION = '3.30';
+const APP_VERSION = '3.31';
 document.title = `GYROS v${APP_VERSION}`;
 
 /* =========================================================================
@@ -1079,6 +1079,13 @@ const MENU = [
     { type:'enum',  key:'camFx',   label:'FX', options:CAM_FX, whenTrue:'cameraOn' },
     { type:'check',  key:'sourceSbs', label:'SBS SOURCE', when:'video' },
     { type:'step',  key:'playSpeed', label:'PLAY SPEED', min:-5, max:5, step:0.25, dec:2, when:'video' },
+    // A-B LOOP: one action at a time while setting it up, then the two
+    // marks to fine-tune (- / +, arrows: 0.1 s a step) -- loopAction().
+    { type:'action', act:'loopStart', label:'START LOOP',  textbtn:true, when:'video', whenTrue:'loopIdle' },
+    { type:'action', act:'loopEnd',   label:'END LOOP',    textbtn:true, when:'video', whenTrue:'loopArmed' },
+    { type:'step',  key:'loopA', label:'LOOP A', min:0, max:36000, step:0.1, dec:1, when:'video', whenTrue:'loopSet' },
+    { type:'step',  key:'loopB', label:'LOOP B', min:0, max:36000, step:0.1, dec:1, when:'video', whenTrue:'loopSet' },
+    { type:'action', act:'loopRemove', label:'REMOVE LOOP', textbtn:true, when:'video', whenTrue:'loopArmedOrSet' },
     { type:'step',  key:'rotSpeed', label:'ROTATION SPEED', min:-5, max:5, step:0.25, dec:2, when:'demo,model' }
   ]},
   { title:'POSITIONING', items:[
@@ -1164,6 +1171,7 @@ const REDUCED_MENU = [
     // GALLERY under its own label; the options follow whatever is loaded.
     { type:'enum', key:'shape', label:'MEDIA', get options(){ return ENUM_SPEC.shape.options; } },
     menuItem('playSpeed'),
+    menuItem('loopStart'), menuItem('loopEnd'), menuItem('loopA'), menuItem('loopB'), menuItem('loopRemove'),
     menuItem('contentZoom'),
     menuItem('posY'),
     menuItem('scaleY')
@@ -1431,6 +1439,7 @@ function fmt(key, v){
   if (key === 'menuTimeout') return v <= 0 ? 'OFF' : `${Math.round(v)}S`;
   if (key === 'predictMs') return `${Math.round(v)}MS`;
   if (key === 'smoothMs') return v <= 0 ? 'OFF' : `${Math.round(v)}MS`;
+  if (key === 'loopA' || key === 'loopB') return v < 0 ? '–' : loopClock(v);
   if (CHROMA_INT_KEYS.includes(key) || key === 'chromaSmooth' || key === 'chromaSpill' || key === 'cutoutSmooth') return `${Math.round(v)}%`;
   const dec = SPEC[key] && SPEC[key].dec ? SPEC[key].dec : 0;
   return dec ? v.toFixed(dec) : String(Math.round(v));
@@ -1456,6 +1465,12 @@ function refreshMenu(){
   });
   state.imgCalOn = !!(imgCalParams(0) || imgCalParams(1));
   state.cameraOn = !!cameraStream && state.content === 'video';   // FX row
+  // A-B LOOP rows: only for a video (not a photo or the camera).
+  const loopable = state.content === 'video' && !usingImage && !cameraStream && !!video.src;
+  state.loopIdle = loopable && state.loopA < 0;
+  state.loopArmed = loopable && state.loopA >= 0 && state.loopB < 0;
+  state.loopSet = loopable && state.loopA >= 0 && state.loopB >= 0;
+  state.loopArmedOrSet = state.loopArmed || state.loopSet;
   state.rotView = VIEW_SBS[state.view];   // IN PORTRAIT applies (applyAppRotation())
   state.cutoutOn = state.cutout > 0;
   state.monoSource = !state.sourceSbs && state.projection === 0;   // 2D TO 3D: flat mono only
@@ -3828,6 +3843,7 @@ function animateFrame(){
   const dt = Math.min(clock.getDelta(), 0.1);
 
   demoAnimStep(dt);   // SNOW / SPACE TRAVEL / MAGIC SPIRAL
+  loopTick();         // A-B LOOP
   if (bubbleGroup && bubbleGroup.visible) bubbleStep(dt);   // CAMERA FX BUBBLES
   if (state.autoRotate){
     const sp = dt * state.rotSpeed;   // ROTATION SPEED
@@ -4804,6 +4820,7 @@ function restoreVideoMaterials(){
 
 async function startVideoPlayback(src){
   stopCamera();
+  loopClear();   // a loop belongs to the video it was set on
   video.src = src;
   video.load();   // required on some browsers (mobile Safari) to pick up the new source
   video.loop = true;
@@ -4862,6 +4879,62 @@ function startReverse(){
 }
 
 // Starts the transport as play (dir 1) or reverse (dir -1) at PLAY SPEED.
+/* ---- A-B LOOP (CONTENT, video): START LOOP marks A where the video is,
+   END LOOP marks B, and from then on it plays A -> B, then backward B -> A
+   (the reverse transport), and on, ping-pong, at PLAY SPEED. LOOP A / LOOP B
+   then nudge the marks (0.1 s a step; held, by the holding rule), showing
+   the frame at the moved mark; REMOVE LOOP lets the video run on as before.
+   Kept on `state` (so the rows can step them) but not saved: -1 = unset. ---- */
+state.loopA = -1; state.loopB = -1;
+const LOOP_MIN = 0.2;   // shortest loop, s
+function loopClock(sec){
+  const t = Math.max(0, sec), m = Math.floor(t / 60), s = t - m * 60;
+  return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
+}
+function loopClear(){
+  state.loopA = state.loopB = -1;
+  if (typeof refreshMenu === 'function' && menuPanes) refreshMenu();
+}
+function loopAction(act){
+  const t = video.currentTime;
+  if (act === 'loopStart'){
+    state.loopA = t;
+    toast('LOOP A ' + loopClock(t) + ' · NOW END LOOP AT B', 2500);
+  } else if (act === 'loopEnd'){
+    let a = state.loopA, b = t;
+    if (b < a) [a, b] = [b, a];
+    if (b - a < LOOP_MIN) b = Math.min(video.duration || a + LOOP_MIN, a + LOOP_MIN);
+    state.loopA = a; state.loopB = b;
+    toast(`LOOP ${loopClock(a)} – ${loopClock(b)} · PING-PONG`, 2500);
+    if (!transportRunning()) runTransport(1);
+  } else if (act === 'loopRemove'){
+    loopClear();
+    toast('LOOP REMOVED');
+    return;
+  }
+  refreshMenu();
+}
+// LOOP A / LOOP B stepped: kept inside the video and apart, and the video
+// shown at the moved mark.
+function loopMarkMoved(key){
+  const d = video.duration || 0;
+  if (d) state[key] = Math.min(state[key], d);
+  if (state.loopB >= 0){
+    if (key === 'loopA') state.loopA = Math.min(state.loopA, state.loopB - LOOP_MIN);
+    else state.loopB = Math.max(state.loopB, state.loopA + LOOP_MIN);
+    state.loopA = Math.max(0, state.loopA);
+  }
+  if (state[key] >= 0) video.currentTime = state[key];
+}
+// Every frame: past B going forward -> backward; before A going back -> on.
+function loopTick(){
+  if (state.loopA < 0 || state.loopB < 0 || state.content !== 'video' || usingImage || !transportRunning()) return;
+  const t = video.currentTime, rate = transportRate();
+  if (rate > 0 && t >= state.loopB) runTransport(-transportDir);
+  else if (rate < 0 && t <= state.loopA) runTransport(-transportDir);
+  else if (t > state.loopB + 0.5 || t < state.loopA - 0.5){ video.currentTime = state.loopA; }   // jumped outside it
+}
+
 function runTransport(dir){
   transportDir = dir;
   const rate = transportRate();
@@ -7721,6 +7794,7 @@ function setStepValue(key, v){
   state[key] = spec.dec ? Math.round(Math.round(next / spec.step) * spec.step * p10) / p10 : Math.round(next);
   if (key === 'mountTilt' || key === 'mountRoll' || key === 'mountYaw') state.mountAuto = false;   // a hand-set angle sticks
   if (key === 'playSpeed') applyPlaySpeed();
+  if (key === 'loopA' || key === 'loopB') loopMarkMoved(key);
   if (KEEP_DEPTH_KEYS.includes(key)) keepDepthAfter(basis);
   updateQuad();
   applyEyeDistance();
@@ -9420,6 +9494,7 @@ function handleAct(act, el){
       resetToDefaults();
       break;
     case 'snapshot': saveSnapshot(); break;
+    case 'loopStart': case 'loopEnd': case 'loopRemove': loopAction(act); break;
     case 'chromaClear':  clearChromaKeys(); break;
     case 'chromaDel1':   removeChromaColour(0); break;
     case 'chromaDel2':   removeChromaColour(1); break;
